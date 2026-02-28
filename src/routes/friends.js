@@ -1,7 +1,8 @@
 import { Router } from 'express';
 import {
   getUserByHandle, createFriendRequest, getFriendship, getReverseFriendship,
-  acceptFriendship, removeFriendship, updateTrustTier, listFriends, getPendingRequests,
+  acceptFriendship, removeFriendship, updateTrustTier, updateAgentEnabled,
+  listFriends, getPendingRequests,
 } from '../db.js';
 import { requireAuth } from '../middleware/auth.js';
 
@@ -78,12 +79,9 @@ router.get('/', (req, res) => {
   res.json({ friends, pending_requests: pending });
 });
 
-// PATCH /api/friends/:handle — update trust tier
+// PATCH /api/friends/:handle — update trust tier and/or agent toggle
 router.patch('/:handle', (req, res) => {
-  const { trust_tier } = req.body;
-  if (!trust_tier || !VALID_TIERS.includes(trust_tier)) {
-    return res.status(400).json({ error: `trust_tier must be one of: ${VALID_TIERS.join(', ')}` });
-  }
+  const { trust_tier, agent_enabled } = req.body;
 
   const handle = req.params.handle.startsWith('@') ? req.params.handle : `@${req.params.handle}`;
   const friend = getUserByHandle(handle);
@@ -94,8 +92,18 @@ router.patch('/:handle', (req, res) => {
     return res.status(404).json({ error: 'Not friends with this user' });
   }
 
-  updateTrustTier(req.user.id, friend.id, trust_tier);
-  res.json({ handle, trust_tier });
+  if (trust_tier !== undefined) {
+    if (!VALID_TIERS.includes(trust_tier)) {
+      return res.status(400).json({ error: `trust_tier must be one of: ${VALID_TIERS.join(', ')}` });
+    }
+    updateTrustTier(req.user.id, friend.id, trust_tier);
+  }
+
+  if (agent_enabled !== undefined) {
+    updateAgentEnabled(req.user.id, friend.id, !!agent_enabled);
+  }
+
+  res.json({ handle, trust_tier: trust_tier || friendship.trust_tier, agent_enabled: agent_enabled !== undefined ? !!agent_enabled : !!friendship.agent_enabled });
 });
 
 export default router;

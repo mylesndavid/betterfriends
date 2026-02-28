@@ -66,15 +66,29 @@
   .chat { display: flex; flex-direction: column; height: 100%; }
   .chat-header { padding: 14px 20px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; }
   .chat-header h3 { font-size: 15px; font-weight: 600; }
+  .chat-header .controls { display: flex; align-items: center; gap: 12px; }
   .chat-header .tier-select { background: var(--surface); color: var(--dim); border: 1px solid var(--border); border-radius: 4px; font-size: 11px; padding: 3px 6px; font-family: inherit; }
+  .toggle-wrap { display: flex; align-items: center; gap: 6px; }
+  .toggle-label { font-size: 11px; color: var(--dim); }
+  .toggle { position: relative; width: 36px; height: 20px; cursor: pointer; }
+  .toggle input { display: none; }
+  .toggle .slider { position: absolute; inset: 0; background: var(--border); border-radius: 10px; transition: background .2s; }
+  .toggle .slider::after { content: ''; position: absolute; width: 16px; height: 16px; background: var(--dim); border-radius: 50%; top: 2px; left: 2px; transition: transform .2s, background .2s; }
+  .toggle input:checked + .slider { background: #7c3aed; }
+  .toggle input:checked + .slider::after { transform: translateX(16px); background: #fff; }
   .chat-empty { flex: 1; display: flex; align-items: center; justify-content: center; color: var(--dim); font-size: 14px; }
   .messages { flex: 1; overflow-y: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 6px; }
   .msg { max-width: 75%; padding: 8px 12px; border-radius: 12px; font-size: 14px; line-height: 1.45; word-wrap: break-word; }
   .msg.sent { align-self: flex-end; background: var(--accent); color: #fff; border-bottom-right-radius: 4px; }
   .msg.received { align-self: flex-start; background: var(--surface); border: 1px solid var(--border); border-bottom-left-radius: 4px; }
-  .msg .meta { font-size: 10px; color: var(--dim); margin-top: 3px; }
+  .msg .meta { font-size: 10px; color: var(--dim); margin-top: 3px; display: flex; gap: 6px; align-items: center; }
   .msg.sent .meta { color: rgba(255,255,255,.55); }
   .msg.system { align-self: center; background: none; color: var(--danger); font-size: 12px; max-width: 100%; }
+  .source-tag { font-size: 9px; text-transform: uppercase; letter-spacing: .3px; padding: 1px 5px; border-radius: 3px; font-weight: 600; }
+  .source-tag.bot { background: #7c3aed33; color: #a78bfa; }
+  .source-tag.human { background: #22c55e22; color: #4ade80; }
+  .msg.sent .source-tag.bot { background: rgba(255,255,255,.15); color: rgba(255,255,255,.7); }
+  .msg.sent .source-tag.human { background: rgba(255,255,255,.15); color: rgba(255,255,255,.7); }
   .compose { padding: 12px 16px; border-top: 1px solid var(--border); }
   .compose form { display: flex; gap: 8px; }
   .compose input { flex: 1; }
@@ -141,11 +155,20 @@
     <div class="chat">
       <div class="chat-header" id="chat-header" style="display:none">
         <h3 id="chat-with"></h3>
-        <select class="tier-select" id="tier-select" onchange="changeTier(this.value)">
-          <option value="inner_circle">inner circle</option>
-          <option value="friend">friend</option>
-          <option value="acquaintance">acquaintance</option>
-        </select>
+        <div class="controls">
+          <div class="toggle-wrap">
+            <span class="toggle-label">Agent replies</span>
+            <label class="toggle">
+              <input type="checkbox" id="agent-toggle" onchange="toggleAgent(this.checked)">
+              <span class="slider"></span>
+            </label>
+          </div>
+          <select class="tier-select" id="tier-select" onchange="changeTier(this.value)">
+            <option value="inner_circle">inner circle</option>
+            <option value="friend">friend</option>
+            <option value="acquaintance">acquaintance</option>
+          </select>
+        </div>
       </div>
       <div class="chat-empty" id="chat-empty">Select a friend to start chatting</div>
       <div class="messages" id="messages" style="display:none"></div>
@@ -170,6 +193,7 @@ let activeChat = null; // handle we're chatting with
 let chatHistory = {}; // handle → [messages]
 let pollController = null;
 let friendPollTimer = null;
+let agentAutoReply = {}; // handle → bool
 
 // ── API helper ──
 async function api(method, path, body) {
@@ -354,11 +378,21 @@ function openChat(h, displayName, tier) {
   document.getElementById('compose').style.display = '';
   document.getElementById('chat-with').textContent = `${h}${displayName ? ' — ' + displayName : ''}`;
   document.getElementById('tier-select').value = tier || 'friend';
+  const fData = friendData.get(h);
+  document.getElementById('agent-toggle').checked = fData ? !!fData.agent_enabled : false;
   // Clear unread
   (chatHistory[h] || []).forEach(m => m._unread = false);
   renderMessages();
   renderFriendList();
   document.getElementById('msg-input').focus();
+}
+
+async function toggleAgent(checked) {
+  if (!activeChat) return;
+  agentAutoReply[activeChat] = checked;
+  try {
+    await api('PATCH', `/api/friends/${activeChat}`, { agent_enabled: checked });
+  } catch (e) { showAddStatus(e.message, true); }
 }
 
 function renderMessages() {
@@ -368,7 +402,9 @@ function renderMessages() {
     if (m.from === '__system') return `<div class="msg system">${esc(m.content)}</div>`;
     const isMine = m.from === handle;
     const time = new Date(m.created_at + 'Z').toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    return `<div class="msg ${isMine ? 'sent' : 'received'}">${esc(m.content)}<div class="meta">${time}</div></div>`;
+    const source = m.metadata?.source || m._source || 'human';
+    const sourceTag = `<span class="source-tag ${source}">${source}</span>`;
+    return `<div class="msg ${isMine ? 'sent' : 'received'}">${esc(m.content)}<div class="meta">${sourceTag}${time}</div></div>`;
   }).join('');
   el.scrollTop = el.scrollHeight;
 }
@@ -380,9 +416,9 @@ async function sendMsg(e) {
   if (!text || !activeChat) return;
   input.value = '';
   try {
-    await api('POST', '/api/send', { to: activeChat, content: text });
+    await api('POST', '/api/send', { to: activeChat, content: text, metadata: { source: 'human' } });
     if (!chatHistory[activeChat]) chatHistory[activeChat] = [];
-    chatHistory[activeChat].push({ from: handle, content: text, created_at: new Date().toISOString().replace('Z','') });
+    chatHistory[activeChat].push({ from: handle, content: text, _source: 'human', created_at: new Date().toISOString().replace('Z','') });
     renderMessages();
   } catch (e) {
     // Show error inline in chat

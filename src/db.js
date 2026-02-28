@@ -28,6 +28,7 @@ db.exec(`
     friend_id INTEGER REFERENCES users(id),
     status TEXT DEFAULT 'pending',
     trust_tier TEXT DEFAULT 'friend',
+    agent_enabled INTEGER DEFAULT 1,
     created_at TEXT DEFAULT (datetime('now')),
     UNIQUE(user_id, friend_id)
   );
@@ -48,6 +49,11 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_friends_user ON friends(user_id);
   CREATE INDEX IF NOT EXISTS idx_friends_friend ON friends(friend_id);
 `);
+
+// Migration: add agent_enabled column if missing
+try {
+  db.exec(`ALTER TABLE friends ADD COLUMN agent_enabled INTEGER DEFAULT 1`);
+} catch { /* column already exists */ }
 
 // Token helpers
 export function hashToken(token) {
@@ -116,12 +122,18 @@ export function updateTrustTier(userId, friendId, tier) {
 
 export function listFriends(userId) {
   return db.prepare(`
-    SELECT u.handle, u.display_name, f.status, f.trust_tier
+    SELECT u.handle, u.display_name, f.status, f.trust_tier, f.agent_enabled
     FROM friends f
     JOIN users u ON u.id = f.friend_id
     WHERE f.user_id = ?
     ORDER BY f.created_at DESC
   `).all(userId);
+}
+
+export function updateAgentEnabled(userId, friendId, enabled) {
+  return db.prepare(
+    'UPDATE friends SET agent_enabled = ? WHERE user_id = ? AND friend_id = ?'
+  ).run(enabled ? 1 : 0, userId, friendId);
 }
 
 export function getPendingRequests(userId) {
